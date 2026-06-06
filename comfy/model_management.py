@@ -432,6 +432,21 @@ def is_amd():
             return True
     return False
 
+def is_integrated_gpu(device=None):
+    # AMD APUs / integrated GPUs expose host RAM (GTT/shared) as device memory
+    # via mem_get_info(); torch flags these as integrated. Treat as UMA so the
+    # shared pool is not double-counted as dedicated VRAM. See ComfyUI #14274.
+    if cpu_state != CPUState.GPU:
+        return False
+    if not (is_nvidia() or is_amd()):
+        return False
+    try:
+        if device is None:
+            device = get_torch_device()
+        return bool(getattr(torch.cuda.get_device_properties(device), "is_integrated", 0))
+    except Exception:
+        return False
+
 def amd_min_version(device=None, min_rdna_version=0):
     if not is_amd():
         return False
@@ -566,6 +581,12 @@ if cpu_state != CPUState.GPU:
 
 if cpu_state == CPUState.MPS:
     vram_state = VRAMState.SHARED
+
+if vram_state == VRAMState.NORMAL_VRAM and is_integrated_gpu():
+    # Integrated/UMA GPU: GTT/shared pool is host RAM, not dedicated VRAM.
+    # Use SHARED to avoid HIGH_VRAM/gpu-only pressure from double-counting (#14274).
+    vram_state = VRAMState.SHARED
+    logging.info("Integrated GPU detected (UMA): using SHARED vram state to avoid double-counting shared memory as dedicated VRAM.")
 
 logging.info(f"Set vram state to: {vram_state.name}")
 
